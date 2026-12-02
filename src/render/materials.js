@@ -3,7 +3,7 @@
  *          依赖 ./textures.js 的 PHOTO/BAKED，依赖 ./glsl.js 的 GLSL_NOISE
  * [OUTPUT]: 对外提供 surface(options) 材质工厂(kind: plain/photo/ice/rock/snow/berg)与 M 材质库（rock/boulder/plaster/paint/dark/steel/timber/planks/bark/roof/ice/icicle/berg/snow/feather/hull）
  * [POS]: render 的"统一光照语言"(普通与实例化网格通用)。全场所有实体共用这一套注入：朝上的面自动积雪、阴影里的雪发蓝、
- *        极光染亮朝天的面、光滑面映出天空——画面之所以"浑然一体"，靠的就是没有任何物体游离在这套规则之外
+ *        极光染亮朝天的面、光滑面映出天空；雪的照片颗粒走三平面，陡面(雪檐/雪堆侧壁)不被拉成竖条——画面之所以"浑然一体"，靠的就是没有任何物体游离在这套规则之外
  * [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
  */
 import * as THREE from 'three';
@@ -136,9 +136,11 @@ const FRAG_COLOR = /* glsl */`
   // 照片粉雪按两个尺度、两个朝向铺，互相打散重复
   mat2 sfRot = mat2(0.8, 0.6, -0.6, 0.8);
   vec2 sfUa = vSfW.xz * 0.27 + vSfW.y * 0.13, sfUb = sfRot * vSfW.xz * 0.105 + 0.37;
-  vec4 sfSa = texture2D(uSnowPhoto, sfUa), sfSb = texture2D(uSnowPhoto, sfUb);
-  vec2 sfN1 = texture2D(uSnowNormal, sfUa).xy * 2.0 - 1.0;
-  vec2 sfN2 = (texture2D(uSnowNormal, sfUb).xy * 2.0 - 1.0) * sfRot;
+  // 颗粒走三平面：檐口雪檐、雪堆侧壁这类陡面不再被顶投影拉成竖条；凹凸只在朝上的面上用顶投影
+  vec4 sfSa = tri(uSnowPhoto, vSfW * 0.27, sfW3), sfSb = tri(uSnowPhoto, vSfW * 0.105 + 0.37, sfW3);
+  float sfFlat = smoothstep(0.15, 0.6, sfUp);
+  vec2 sfN1 = (texture2D(uSnowNormal, sfUa).xy * 2.0 - 1.0) * sfFlat;
+  vec2 sfN2 = (texture2D(uSnowNormal, sfUb).xy * 2.0 - 1.0) * sfRot * sfFlat;
   float sfGrain = clamp(1.0 + (luma(sfSa.rgb) / 0.38 - 1.0) * 1.7, 0.66, 1.18) * 0.62
                 + clamp(1.0 + (luma(sfSb.rgb) / 0.38 - 1.0) * 1.5, 0.72, 1.16) * 0.38;
   vec3 sfSnowColor = vec3(0.76, 0.82, 0.9) * (0.93 + 0.08 * sfA + 0.06 * vnoise(vSfW.xz * 0.8)) * mix(1.0, sfGrain, 0.8);
@@ -148,7 +150,7 @@ const FRAG_COLOR = /* glsl */`
   sfRough = mix(sfRough, mix(0.56, 0.86, sfSa.a), sfSnow);
   sfMetal *= 1.0 - sfSnow;
   sfIce *= 1.0 - sfSnow;
-  vec2 sfWind = texture2D(uSnowRipple, vSfW.xz * 0.21 + vSfW.y * 0.11).xy * 2.0 - 1.0;
+  vec2 sfWind = (texture2D(uSnowRipple, vSfW.xz * 0.21 + vSfW.y * 0.11).xy * 2.0 - 1.0) * sfFlat;
   sfBump = mix(sfBump, vec3(sfWind.x * 0.4 + sfN1.x * 1.45 + sfN2.x * 0.9, 0.0, sfWind.y * 0.4 + sfN1.y * 1.45 + sfN2.y * 0.9), sfSnow);
 `;
 

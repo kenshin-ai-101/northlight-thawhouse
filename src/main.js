@@ -1,5 +1,5 @@
 /**
- * [INPUT]: 依赖 render/*（渲染器、倒影、后期）、world/*（天、海、礁、站、冰、物、生灵、气、光，以及雾/风/水花/化冻特效）、
+ * [INPUT]: 依赖 render/*（渲染器、倒影、后期）、world/*（天、海、礁、站、冰、物、风车、生灵、气、光，以及雾/风/水花/化冻特效）、
  *          camera/*（input + intro/fly/walk/chase/tour 模式 + director 调度与镜头语言）、audio/soundscape、ui/panel+picker、core/state
  * [OUTPUT]: 无导出；副作用是装配整座场景、启动主循环，并挂 window.lumen 调试句柄
  * [POS]: 项目入口与唯一的"装配车间"：只负责按依赖顺序把模块接起来、定义每帧的更新顺序，不含任何具体建模或着色逻辑。
@@ -24,6 +24,7 @@ import { createMist } from './world/mist.js';
 import { createWindFx } from './world/windfx.js';
 import { createSpray } from './world/spray.js';
 import { createThaw } from './world/thaw.js';
+import { createWindmill } from './world/windmill.js';
 import { createInput } from './camera/input.js';
 import { createFly } from './camera/fly.js';
 import { createWalk } from './camera/walk.js';
@@ -51,11 +52,17 @@ const ice = createIce(scene, sea.bergs, [
   ...SEAMARKS.map(({ p: [x, z] }) => ({ x, z, r: 1.4 }))
 ]);
 const props = createProps(scene);
+/* 门前风车：小屋右前方 (屋局部 x=4.4, z=2.2)，避开门斗、小路与护栏，主视角里不挡窗；朝向与转速只听风 */
+const windmill = (() => {
+  const cabin = station.solids.find(s => s.kind === 'box'), c = Math.cos(cabin.yaw), sn = Math.sin(cabin.yaw);
+  const lx = 4.4, lz = 2.2;
+  return createWindmill(scene, { x: cabin.x + lx * c + lz * sn, z: cabin.z - lx * sn + lz * c });
+})();
 const life = createLife(scene, { lamp: station.focus.lighthouse, mooring: station.mooring, bergs: sea.bergs });
 const air = createAtmosphere(scene, station.smokeOrigin);
 /* 天气特效：海雾、看得见的风、风暴水花、化冻水洼——都只读共享 uniform，天气一变自己显隐 */
 createMist(scene);
-createWindFx(scene, { ridge: station.ridge });
+createWindFx(scene, { ridge: station.ridge, solids: station.solids });
 const spray = createSpray(scene, { boat: () => boatTarget() });
 createThaw(scene, { solids: station.solids });
 const sound = createSoundscape();
@@ -65,12 +72,12 @@ const sound = createSoundscape();
 /* camera 不直接认识 world——地形、碰撞体、跟随目标、脚步声都在这里注入    */
 /* ------------------------------------------------------------------ */
 const canvas = renderer.domElement;
-const HOME = { pos: new THREE.Vector3(13, 6.2, 22), look: new THREE.Vector3(-0.6, 3.4, -0.8) };
+const HOME = { pos: new THREE.Vector3(14, 7.2, 24), look: new THREE.Vector3(-1.2, 5.0, -0.8) };   // 视点抬高：灯室要整个落在画里
 const input = createInput(canvas);
 /* 冰山当作有顶的圆柱：飞过顶就不挡 */
 const bergSolids = sea.bergs.filter(b => b.z > 0).map(b => ({ kind: 'circle', x: b.x, z: b.y, r: Math.max(b.z, b.w) * 0.95, top: Math.max(b.z, b.w) * 1.5 }));
 const terrain = {
-  heightAt, shoreRadius, jetty: station.jetty, solids: [...station.solids, ...bergSolids],
+  heightAt, shoreRadius, jetty: station.jetty, solids: [...station.solids, windmill.solid, ...bergSolids],
   floorAt: (x, z) => Math.max(heightAt(x, z), 0.35)                       // 礁石或海面，取高者
 };
 const gullTarget = () => {
@@ -111,7 +118,7 @@ mountPicker(canvas, {
 });
 
 /* 调试句柄：控制台里可直接拿到场景与相机 */
-window.lumen = { scene, camera, renderer, director, sound, station, life };
+window.lumen = { scene, camera, renderer, director, sound, station, life, windmill };
 
 /* 阴影只有月光一盏且场景静态居多：每帧刷新一次，倒影与主画面共用 */
 renderer.shadowMap.autoUpdate = false;
@@ -127,6 +134,7 @@ function frame() {
   station.update(t, camera.position);
   ice.update(dt, t);
   props.update(dt, t);
+  windmill.update(dt);
   life.update(dt, t);
   director.update(dt, t);
   sky.follow(camera);

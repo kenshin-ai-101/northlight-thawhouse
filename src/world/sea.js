@@ -82,7 +82,7 @@ const windWavesGLSL = (keepNear, keepFar) => WIND_WAVES.map(([dx, dz, A, k, w, p
 export function createSea(scene) {
   const bergs = Array.from({ length: BERG_SLOTS }, () => new THREE.Vector4(9999, 9999, -1, 1));
   const material = new THREE.ShaderMaterial({
-    defines: { AURORA_LITE: '', AURORA_BANDS: 2 },
+    defines: { AURORA_LITE: '', AURORA_BANDS: 2, CLOUD_LITE: '' },
     uniforms: {
       ...skyUniforms(), uTime: U.time, uWind: U.wind, uWindDir: U.windDir, uWindRun: U.windRun, uSwell: U.swell,
       uFlicker: U.flicker, uGlints: U.glints, uFogColor: U.fogColor, uFogDensity: U.fogDensity,
@@ -141,13 +141,24 @@ export function createSea(scene) {
                + ripple(mat2(0.6, -0.8, 0.8, 0.6) * p * 0.31 + vec2(0.031, -0.016) * t) * 0.26;
         float slick = smoothstep(0.3, 0.68, vnoise(p * 0.043 + vec2(t * 0.012, -t * 0.008)) * 0.75 + vnoise(p * 0.17) * 0.25);
         float rough = (0.16 + 0.8 * uWind) * mix(0.4, 1.0, slick) / (1.0 + dist * 0.011);
-        vec2 grad = vG + slope + s * rough * mix(0.7, 0.45, storm);
+        // 风暴碎浪：6 列 1.8m→0.35m 的尖峰短浪(exp∘sin 浪峰尖、浪谷平)，彼此推挤成碎乱的水面——参考站 FFT 最短那层的替身
+        vec2 chop = vec2(0.0), cp = p + 0.6 * vec2(vnoise(p * 0.35 + t * 0.05), vnoise(p * 0.35 - 3.1)) ;
+        float cf = 3.5, ca = 0.05, cang = ${f5(SEA_WIND)};
+        for(int i = 0; i < 6; i++){
+          vec2 cd = vec2(cos(cang), sin(cang)); float x = dot(cd, cp) * cf - t * sqrt(9.81 * cf) * 0.7;
+          float w = exp(sin(x) - 1.0), sl = w * cos(x);
+          chop += cd * sl * cf * ca * (1.0 - smoothstep(6.0, 40.0, dist * cf * 0.25));
+          cp -= cd * sl * ca * 0.8;
+          cang += 2.3999 * 0.42; cf *= 1.38; ca *= 0.8;
+        }
+        vec2 grad = vG + slope + s * rough * mix(0.7, 0.45, storm) + chop * storm * vCalm * 1.6;
         vec3 N = normalize(vec3(-grad.x, 1.0, -grad.y));
         float ndv = clamp(dot(N, V), 0.0, 1.0);
         vec3 R = reflect(-V, N); R.y = abs(R.y);
 
         // ---- 反射：倒影贴图（被法线扰动）盖在解析天空上
-        vec2 ruv = clamp(vRefl.xy / vRefl.w + N.xz * (0.55 / (1.0 + dist * 0.045)), 0.002, 0.998);
+        vec2 wob = N.xz / (1.0 + length(N.xz) * 3.0);                   // 风暴里法线很大：收敛扰动，倒影别被扯成油膜
+        vec2 ruv = clamp(vRefl.xy / vRefl.w + wob * (0.55 / (1.0 + dist * 0.045)), 0.002, 0.998);
         vec4 mirrored = texture2D(uRefl, ruv, clamp(dist * 0.018 + uWind * 1.5 - 0.25, 0.0, 3.0));
         vec3 refl = skyColor(R) * (1.0 - clamp(mirrored.a, 0.0, 1.0)) + mirrored.rgb;
         float fres = clamp(0.035 + 0.965 * pow(1.0 - ndv, 4.2), 0.0, 1.0);
@@ -184,10 +195,10 @@ export function createSea(scene) {
 
         // ---- 被风刮出的长条白沫(沿真实风向，随风程漂走) 与 阵风压下的暗斑
         vec2 wdir = normalize(uWindDir + 1e-4), across = vec2(-wdir.y, wdir.x);
-        vec2 lanes = vec2(dot(p, wdir) * 0.07 - uWindRun * 0.05, dot(p, across) * 0.95);
+        vec2 lanes = vec2(dot(p, wdir) * 0.09 - uWindRun * 0.05, dot(p, across) * 2.6);   // 细长的线，不是宽带
         float streak = smoothstep(0.62, 0.86, vnoise(lanes) * 0.65 + vnoise(lanes * vec2(3.1, 2.7)) * 0.35)
                      * smoothstep(0.6, 0.97, uWind) * vCalm * (1.0 - smoothstep(35.0, 120.0, dist));
-        col = mix(col, vec3(0.4, 0.52, 0.62), streak * (lace * 0.8 + 0.15) * 0.55);
+        col = mix(col, vec3(0.4, 0.52, 0.62), streak * smoothstep(0.45, 0.75, lace) * 0.5);   // 被花边噪声撕断
         float paw = smoothstep(0.55, 0.82, vnoise(p * 0.11 - wdir * uWindRun * 0.11)) * smoothstep(0.12, 0.5, uWind) * (1.0 - smoothstep(40.0, 110.0, dist));
         col *= 1.0 - paw * 0.2;
 

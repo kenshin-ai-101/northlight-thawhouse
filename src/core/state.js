@@ -4,9 +4,9 @@
  *          PRESETS(六种天气模式)、windToward(deg)、updateClimate(dt,t)
  * [POS]: core 的单一事实源。所有着色器读同一份 U，所有 UI 只写 settings——"天气"在这里一处被翻译成颜色、雾、光、浪。
  *        三根主轴：气温 T 派生 frost(窗霜)/thaw(滴水)/melt(融化)与积雪 cover(堆得慢、化得快，+4°C 化尽)；
- *        降雪 S 派生 haze(雪雾)、雾浓度；风有强度与来向，派生风矢量、风程 windRun(吹雪/飞沫的相位)与涌浪 swell。
+ *        降雪 S 派生 haze(雪雾)、雾浓度与云量(晴夜无云，小雪破碎层积云，大雪近阴天)；风有强度与来向，派生风矢量、风程 windRun(吹雪/飞沫的相位)与涌浪 swell。
  *        曲线与参考站一致(haze=S^2.1·0.74、fog=0.0048+0.0185·S^2.2、swell=1+2.3·smooth(.36,.96,wind))。
- *        方位约定：世界 -z 为北、+x 为东；settings.windFrom 是"风从哪来"的罗盘角，climate/U 里存的是"往哪吹"的单位矢量
+ *        方位约定：世界 -z 为北、+x 为东；settings.windFrom 是"风从哪来"的罗盘角，climate/U 里存的是"往哪吹"的单位矢量(按最短角度转过去，风向掉头不卡顿)
  * [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
  */
 import * as THREE from 'three';
@@ -70,6 +70,8 @@ export const U = {
   windDir: { value: new THREE.Vector2(climate.windX, climate.windZ) },   // 往哪吹，世界 xz 单位矢量
   windRun: { value: 0 },                        // 风程：风吹过的累积距离，吹雪/飞沫/阵风场都按它推进
   swell: { value: 1 },                          // 涌浪振幅增益：海面顶点与 sea.waveHeight 共读，必须同值
+  cloudCover: { value: 0 },                     // 云量：晴夜/极光夜 0，小雪破碎，大雪近阴天
+  cloudDrift: { value: new THREE.Vector2() },   // 云底随风漂过的距离
   flicker: { value: 1 },
   frost: { value: climate.frost },              // 0 清玻璃 → 1 满窗冰花
   thaw: { value: 0 },                           // 0 冻实 → 1 冰檐滴水
@@ -117,11 +119,17 @@ export function updateClimate(dt, t, scene, lights) {
   climate.wind = damp(climate.wind, settings.wind, 0.9, dt);
   const W = climate.wind, windNow = clamp(W + 0.15 * climate.gust * (0.35 + W));
   const [tx, tz] = windToward(settings.windFrom);
-  const wx = damp(climate.windX, tx, 0.7, dt), wz = damp(climate.windZ, tz, 0.7, dt), wl = Math.hypot(wx, wz) || 1;
-  climate.windX = wx / wl; climate.windZ = wz / wl;                      // 矢量阻尼再归一，绕过 359°→0° 的跳变
+  // 风向按最短角度"转"过去而不是矢量插值：掉头 180° 时矢量会先缩成零、方向卡住好几秒才翻
+  const cur = Math.atan2(climate.windZ, climate.windX), goalA = Math.atan2(tz, tx);
+  const turned = cur + Math.atan2(Math.sin(goalA - cur), Math.cos(goalA - cur)) * (1 - Math.exp(-0.7 * dt));
+  climate.windX = Math.cos(turned); climate.windZ = Math.sin(turned);
   climate.windDir = Math.atan2(climate.windZ, climate.windX);
   U.windDir.value.set(climate.windX, climate.windZ);
   U.windRun.value += dt * (0.5 + 6.5 * W * W + 0.8 * Math.max(0, climate.gust) * W);
+  // 云量：晴夜/极光夜无云；小雪是破碎的层积云(缝里见极光)，大雪近乎阴天
+  U.cloudCover.value = 0.95 * Math.pow(clamp(S * 1.4), 0.8) * smoothstep(0.03, 0.12, S);
+  const cloudRun = dt * (1.4 + 11 * W);
+  U.cloudDrift.value.x += climate.windX * cloudRun; U.cloudDrift.value.y += climate.windZ * cloudRun;
   climate.swell = damp(climate.swell, 1 + 2.3 * smoothstep(0.36, 0.96, W), 0.45, dt);
   U.swell.value = climate.swell;
   U.wind.value = windNow;

@@ -1,9 +1,9 @@
 /**
  * [INPUT]: 依赖 three，依赖 ./kit.js 的 Kit/shade，依赖 ./lamps.js 的灯具零件，依赖 ./windows.js 的窗玻璃材质与 PANE，依赖 ./interior.js 的屋内房间，
- *          依赖 ./icicles.js 的冰檐，依赖 render/materials.js 的 M，依赖 core/state.js 的 U(cover/flicker)，依赖 core/math.js 的 lerp
- * [OUTPUT]: 对外提供 buildCabin(group) → { chimneyTop, window, panes, halos, spill, footprint: [{x0,x1,z0,z1}](group 局部坐标的行走碰撞盒), update() }
+ *          依赖 ./icicles.js 的冰檐，依赖 ./snowcap.js 的雪被/雪卷几何，依赖 render/materials.js 的 M，依赖 core/state.js 的 U(cover/flicker)，依赖 core/math.js 的 lerp
+ * [OUTPUT]: 对外提供 PALETTE(法伦红/奶白/门绿等站点共用色)、buildCabin(group) → { chimneyTop, window, panes, halos, spill, footprint: [{x0,x1,z0,z1}](group 局部坐标的行走碰撞盒), update() }
  * [POS]: world/station 的守塔人小屋。北极原木屋(laftehus)：圆木逐层叠砌、四角十字出头；
- *        厚雪盖压檐并随 U.cover 增减；正门外挎法伦红防寒门斗；深嵌窗洞让墙体显出厚度。
+ *        主屋、门斗、柴棚三处屋面都铺扫掠出的雪被(snowOnSlope 摆到任意斜面)，主屋雪盖随 U.cover 增减；正门外挎法伦红防寒门斗；深嵌窗洞让墙体显出厚度。
  *        山墙上部用法伦红竖板封山；坐标系：group 局部，+z 为正面，屋脊沿 x；station 负责落位与朝向
  * [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
  */
@@ -12,6 +12,7 @@ import { Kit, shade } from './kit.js';
 import { WARM, emissive, glow } from './lamps.js';
 import { windowMaterial, PANE } from './windows.js';
 import { createIcicles } from './icicles.js';
+import { roofBlanket, ridgeRoll } from './snowcap.js';
 import { buildInterior } from './interior.js';
 import { M } from '../render/materials.js';
 import { U } from '../core/state.js';
@@ -21,6 +22,8 @@ const C = {
   log: 0x7d5c40, endGrain: 0xc8a47a, falu: 0x8a2a20, cream: 0xe8e0cc,
   door: 0x2b463b, iron: 0x23272c, antler: 0xd8ccb4, ski: 0x9c6a3a
 };
+/** 站上所有人造物的调色板：灯塔的红带/门/窗套直接取这里，两栋房子才是一家人 */
+export const PALETTE = C;
 
 /* ------------------------------------------------------------------ */
 /* 尺寸：一处定义，墙、屋顶、窗、门斗都从这里推                           */
@@ -166,6 +169,12 @@ function buildWindowFrames(kit) {
   });
 }
 
+/** 把一坡雪被摆到任意斜面：origin 是高边(屋脊)中点的板面，n 为板面法线，down 为顺坡向下 */
+function snowOnSlope(kit, origin, n, down, opts) {
+  const q = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(new THREE.Vector3().crossVectors(n, down), n, down));
+  kit.add(M.snow, roofBlanket(opts), { p: origin.toArray(), q, color: 0xffffff });
+}
+
 /* ================================================================== */
 /* 屋顶：板面 + 交叉封檐板 + 随积雪量增减的雪盖                            */
 /* ================================================================== */
@@ -189,21 +198,19 @@ function buildRoof(kit, group) {
   }
   // 雪盖：每坡一组，组的局部 y 即屋面法线，scale.y 就是雪厚
   const caps = [-1, 1].map(s => {
-    const g = new THREE.Group(), snow = new Kit(), t = 0.24, Ls = L + 0.1;
+    const g = new THREE.Group(), snow = new Kit();
     g.position.copy(ridge).addScaledVector(nrm(s), DECK);
     g.rotation.x = s * PITCH;
-    snow.box(M.snow, [ROOF_W + 0.06, t, Ls], [0, t / 2, s * (Ls / 2 - 0.1)], 0xffffff);
-    // 檐口雪檐：两根错开的圆柱，外层往下垂，像雪慢慢滑出屋檐
-    snow.cyl(M.snow, [t * 0.62, t * 0.62, ROOF_W + 0.06, 14], [0, t * 0.45, s * (Ls - 0.1)], 0xffffff, [0, 0, Math.PI / 2]);
-    snow.add(M.snow, new THREE.CylinderGeometry(t * 0.5, t * 0.5, ROOF_W - 0.3, 12), { p: [0, t * 0.05, s * (Ls + 0.02)], r: [0, 0, Math.PI / 2], s: [1, 1, 1.3], color: 0xffffff });
-    for (const x of [-1, 1]) snow.cyl(M.snow, [t * 0.55, t * 0.55, Ls, 10], [x * (ROOF_W / 2 + 0.03), t * 0.5, s * (Ls / 2 - 0.1)], 0xffffff, [Math.PI / 2, 0, 0]);
+    // 坡面局部里顺坡是 s·z：北坡把雪被绕 y 转半圈，扫掠的绕向不变
+    const blanket = roofBlanket({ width: ROOF_W + 0.1, length: L - 0.02, thick: 0.24, pitch: PITCH, seed: s > 0 ? 1 : 2 });
+    snow.add(M.snow, blanket, { r: [0, s > 0 ? 0 : Math.PI, 0], color: 0xffffff });
     snow.build(g);
     group.add(g);
     return g;
   });
-  // 屋脊雪脊：把两坡雪盖的接缝圆过去
+  // 屋脊雪卷：把两坡雪被的接缝圆过去，两端在山墙处收圆
   const ridgeCap = new Kit();
-  ridgeCap.cyl(M.snow, [0.22, 0.22, ROOF_W + 0.06, 14], [0, 0.06, 0], 0xffffff, [0, 0, Math.PI / 2]);
+  ridgeCap.add(M.snow, ridgeRoll({ width: ROOF_W + 0.04, radius: 0.2, seed: 3 }), { p: [0, 0.04, 0], color: 0xffffff });
   const rg = new THREE.Group();
   rg.position.y = RIDGE + DECK;                     // 原点放在屋脊：scale.y 只改雪厚，不把雪脊压进山墙
   ridgeCap.build(rg);
@@ -248,9 +255,11 @@ function buildPorch(kit) {
   for (const s of [-1, 1]) {
     const c = [x + s * (w / 4 + 0.1), yb + h + pr / 2 - 0.02, zc + 0.05];
     kit.box(M.planks, [slope, 0.1, len], c, shade(0x5b4a3c, 0.05), [0, 0, -s * PITCH]);
-    kit.box(M.snow, [slope + 0.04, 0.16, len + 0.04], [c[0] - s * 0.08, c[1] + 0.12, c[2]], 0xffffff, [0, 0, -s * PITCH]);
+    const n = new THREE.Vector3(s * Math.sin(PITCH), Math.cos(PITCH), 0), down = new THREE.Vector3(s * Math.cos(PITCH), -Math.sin(PITCH), 0);
+    const top = new THREE.Vector3(...c).addScaledVector(n, 0.05).addScaledVector(down, -slope / 2);
+    snowOnSlope(kit, top, n, down, { width: len + 0.06, length: slope + 0.02, thick: 0.15, pitch: PITCH, seed: 5 + s });
   }
-  kit.cyl(M.snow, [0.11, 0.11, len + 0.04, 10], [x, yb + h + pr + 0.04, zc + 0.05], 0xffffff, [Math.PI / 2, 0, 0]);
+  kit.add(M.snow, ridgeRoll({ width: len + 0.06, radius: 0.1, seed: 7 }), { p: [x, yb + h + pr + 0.02, zc + 0.05], r: [0, Math.PI / 2, 0], color: 0xffffff });
   // 门楣上一副驯鹿角
   const ay = yb + h + 0.34, az = z1 + 0.06;
   kit.box(M.timber, [0.24, 0.16, 0.05], [x, ay, az], shade(0x5a4636, 0.05));
@@ -295,7 +304,11 @@ function buildSurrounds(kit, roofTop) {
     kit.box(M.timber, [0.1, hh, 0.1], [sx + dx, hh / 2, sz + dz], shade(0x6f6255, 0.1));
   }
   kit.box(M.planks, [2.8, 0.07, 1.25], [sx, 1.78, sz], shade(0x5b4a3c, 0.06), [-0.2, 0, 0]);
-  kit.box(M.snow, [2.84, 0.14, 1.28], [sx, 1.87, sz + 0.02], 0xffffff, [-0.2, 0, 0]);
+  {
+    const n = new THREE.Vector3(0, Math.cos(0.2), -Math.sin(0.2)), down = new THREE.Vector3(0, -Math.sin(0.2), -Math.cos(0.2));
+    const top = new THREE.Vector3(sx, 1.78, sz).addScaledVector(n, 0.035).addScaledVector(down, -0.625);
+    snowOnSlope(kit, top, n, down, { width: 2.86, length: 1.27, thick: 0.13, pitch: 0.2, seed: 9 });
+  }
   for (let row = 0; row < 5; row++) for (let col = 0; col < 10; col++) {
     kit.add(M.bark, new THREE.CylinderGeometry(0.1, 0.11, 0.72, 7), {
       p: [sx - 1.1 + col * 0.235 + (row % 2) * 0.1, 0.12 + row * 0.19, sz], r: [Math.PI / 2, (rnd() - 0.5) * 0.12, 0], color: shade(0xffffff, 0.18)

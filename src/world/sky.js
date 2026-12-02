@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 依赖 three，依赖 render/glsl.js 的 GLSL_NOISE/GLSL_SKY/skyUniforms，依赖 render/renderer.js 的 pixelRatio/noReflect，依赖 core/state.js 的 U
  * [OUTPUT]: 对外提供 createSky(scene) → { follow(camera) }
- * [POS]: world 的穹顶层：无云天空球 + 闪烁星点，跟随相机平移、永不入倒影（海面自己解析计算天空）
+ * [POS]: world 的穹顶层：天空球(skyColor：渐变/极光/层积云/雪幡) + 闪烁星点(被云遮)，跟随相机平移、永不入倒影（海面自己解析计算天空）
  * [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
  */
 import * as THREE from 'three';
@@ -45,7 +45,8 @@ export function createSky(scene) {
       attribute float aSize; attribute float aPhase; uniform float uTime, uPR; varying float vA;
       void main(){
         vec3 d = normalize(position);
-        vA = (0.62 + 0.38 * sin(uTime * (0.7 + aPhase) + aPhase * 40.0)) * smoothstep(0.02, 0.18, d.y) * (1.0 - uHaze) * (1.0 - 0.35 * uAurora);
+        float clear = cloudLayer(d).a;                                // 星躲在风暴云后
+        vA = (0.62 + 0.38 * sin(uTime * (0.7 + aPhase) + aPhase * 40.0)) * smoothstep(0.02, 0.18, d.y) * (1.0 - uHaze) * (1.0 - 0.35 * uAurora) * clear * clear;
         gl_PointSize = aSize * uPR;
         gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
       }`,

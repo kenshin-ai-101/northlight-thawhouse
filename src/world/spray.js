@@ -1,8 +1,9 @@
 /**
- * [INPUT]: 依赖 three，依赖 ./drift.js 的 createDrift，依赖 ./sea.js 的 WAVE_GLSL，依赖 ./skerry.js 的 SHORE_GLSL，依赖 render/renderer.js 的 camera
+ * [INPUT]: 依赖 three，依赖 ./drift.js 的 createDrift，依赖 ./sea.js 的 WAVE_GLSL，依赖 ./skerry.js 的 SHORE_GLSL/heightAt/shoreRadius/SITES，依赖 render/renderer.js 的 camera
  * [OUTPUT]: 对外提供 createSpray(scene, { boat }) → { update() }；boat() 返回 { position, forward } 或 null
  * [POS]: world 的"风暴把海抛到空中"，四种水花，全部贴着 sea 同一个浪高公式(WAVE_GLSL)起落：
  *        ⓪ 拍岸水片：Canvas 画的撕裂水幕图集，沿竖直轴冲起再塌下；
+ *        拍岸的起点是开场按 48 段量出的真实水边(礁石出水处 + 岸冰前沿，measureEdges)，水贴着岸面往上冲，不是在海面上凭空炸开；
  *        ① 拍岸：礁岸切成 48 段，每段按自己的节拍"炸"一次——浪峰恰好到岸时才炸，迎风一侧最猛；水片高抛、按重力落下；
  *        ② 岸雾：炸起的水雾顺风飘散、越飘越大越淡；
  *        ③ 浪尖飞沫：相机周围 60m 海面，浪峰处的水被风扯起、顺风跳一下就落；
@@ -13,7 +14,7 @@
 import * as THREE from 'three';
 import { createDrift } from './drift.js';
 import { WAVE_GLSL } from './sea.js';
-import { SHORE_GLSL } from './skerry.js';
+import { SHORE_GLSL, heightAt, shoreRadius, SITES } from './skerry.js';
 import { camera } from '../render/renderer.js';
 
 const SEA = SHORE_GLSL + WAVE_GLSL;
@@ -21,9 +22,9 @@ const SEA = SHORE_GLSL + WAVE_GLSL;
 /* 拍岸的公共算式：第 seg 段在 t 时刻的这一轮"炸"开始于 t0，已过 tau 秒；strength 由风、迎风面、浪峰决定 */
 const BURST = /* glsl */`
 void burst(vec4 h, out vec3 shore, out vec3 outward, out float tau, out float strength){
-  float seg = floor(h.x * 48.0), a = (seg + 0.5) / 48.0 * 6.28318 + (fract(seg * 0.618) - 0.5) * 0.08;
+  float seg = floor(h.x * 48.0), a = (seg + 0.5) / 48.0 * 6.28318;
   outward = vec3(sin(a), 0.0, cos(a));
-  shore = outward * shoreRadius(a) * 1.01;
+  shore = outward * uEdge[int(seg)];                                // 开场量好的真实水边：礁石出水处 + 岸冰板的前沿
   float period = 2.2 + fract(seg * 0.371) * 1.6;
   float k = uTime / period + fract(seg * 0.137);
   tau = fract(k) * period;
@@ -77,33 +78,49 @@ function sprayAtlas() {
   return tex;
 }
 
+/* ------------------------------------------------------------------ */
+/* 量水边：每段沿射线从海里往回走，碰到出水的礁石(heightAt ≥ 0.05)就停；  */
+/* 再往外让出岸冰板的厚度(skerry.js 的岸冰叠在出水处外 ~0.6m，栈桥上岸处留口) */
+/* ------------------------------------------------------------------ */
+function measureEdges() {
+  const landA = Math.atan2(SITES.landing.x, SITES.landing.z);
+  return Array.from({ length: 48 }, (_, i) => {
+    const a = (i + 0.5) / 48 * Math.PI * 2;
+    let r = shoreRadius(a) * 1.3;
+    while (r > shoreRadius(a) * 0.5 && heightAt(Math.sin(a) * r, Math.cos(a) * r) < 0.05) r -= 0.05;
+    const gap = Math.abs(Math.atan2(Math.sin(a - landA), Math.cos(a - landA))) < 0.26;
+    return r + (gap ? 0.1 : 0.55);
+  });
+}
+
 export function createSpray(scene, { boat = () => null } = {}) {
+  const edge = { uEdge: { value: measureEdges() } };
   /* ---------------- ⓪ 拍岸水片：竖着冲起来的撕裂水幕，冲到顶再塌下 */
   createDrift(scene, {
-    count: 260, order: 7, color: [0.9, 0.95, 1.0], map: sprayAtlas(),
+    count: 320, order: 7, color: [1.0, 1.02, 1.06], map: sprayAtlas(), uniforms: edge,
     glsl: SEA + BURST,
     body: /* glsl */`
       vec3 shore, outward; float tau, strength;
       burst(h, shore, outward, tau, strength);
       vec3 side = vec3(-outward.z, 0.0, outward.x) * (h.y - 0.5) * 1.6;
       float rise = smoothstep(0.0, 0.35, tau), fall = smoothstep(0.55, 1.6, tau);
-      float tall = (2.2 + h.z * 2.6) * (0.55 + 0.45 * strength);
-      axis = normalize(vec3(0.0, 1.0, 0.0) + outward * 0.25 + wind3 * uWind * 0.4);
-      centre = shore + side + outward * (0.3 + 0.6 * tau) + axis * tall * 0.5 * (rise - fall * 0.6) + vec3(0.0, -0.1, 0.0);
-      size = tall * 0.32 * (0.7 + 0.5 * rise);
-      stretch = 2.4 * (0.4 + 0.6 * rise);
+      float tall = (1.6 + h.z * 1.8) * (0.55 + 0.45 * strength);
+      axis = normalize(vec3(0.0, 1.0, 0.0) + outward * 0.2 + wind3 * uWind * 0.35 + side * 0.25);   // 贴着岸面往上冲
+      centre = shore + side * 0.6 + outward * (0.05 + 0.25 * tau) + axis * tall * 0.45 * (rise - fall * 0.7);
+      size = tall * 0.55 * (0.6 + 0.6 * rise);                       // 宽：一团炸开的水，而不是一根光柱
+      stretch = 1.25 + 0.35 * rise;
       cell = floor(h.w * 4.0);
-      alpha = strength * rise * (1.0 - fall) * 0.95;`
+      alpha = strength * rise * (1.0 - fall);`
   });
 
   /* ---------------- ① 拍岸水滴 */
   createDrift(scene, {
-    count: 3200, order: 7, color: [0.9, 0.95, 1.0],
+    count: 3200, order: 7, color: [0.9, 0.95, 1.0], uniforms: edge,
     glsl: SEA + BURST,
     body: /* glsl */`
       vec3 shore, outward; float tau, strength;
       burst(h, shore, outward, tau, strength);
-      float up = (3.2 + h.y * 3.6) * (0.6 + 0.4 * strength), out2 = 0.4 + h.z * 1.6;
+      float up = (3.2 + h.y * 3.6) * (0.6 + 0.4 * strength), out2 = 0.1 + h.z * 0.9;   // 水滴大多往上抛，少数落回海里
       vec3 side = vec3(-outward.z, 0.0, outward.x) * (h.w - 0.5) * 2.2;
       centre = shore + side + outward * out2 * tau + wind3 * uWind * 1.6 * tau * tau + vec3(0.0, up * tau - 4.9 * tau * tau, 0.0);
       size = 0.06 + h.y * 0.1;
@@ -113,16 +130,17 @@ export function createSpray(scene, { boat = () => null } = {}) {
 
   /* ---------------- ② 岸雾：炸完留下的一团水汽，顺风飘走 */
   createDrift(scene, {
-    count: 520, order: 7, color: [0.84, 0.9, 0.96],
+    count: 520, order: 7, color: [0.92, 0.96, 1.0], uniforms: edge,
     glsl: SEA + BURST,
     body: /* glsl */`
       vec3 shore, outward; float tau, strength;
       burst(h, shore, outward, tau, strength);
       float life = clamp(tau / 2.6, 0.0, 1.0);
-      centre = shore + outward * (0.6 + h.z) + wind3 * (1.0 + 6.0 * uWind) * life + vec3((h.y - 0.5) * 2.0, 0.4 + 2.2 * life * h.y, (h.w - 0.5) * 2.0);
-      size = 1.0 + 3.6 * life;
-      stretch = 1.3;
-      alpha = strength * smoothstep(0.0, 0.12, life) * pow(1.0 - life, 1.4) * 0.24;`
+      // 雾从岸面腾起、贴着岸散开，被风带走的距离不超过两米：不能变成飘在海上的亮团
+      centre = shore + outward * (0.1 + h.z * 0.3) + wind3 * (0.3 + 1.6 * uWind) * life + vec3((h.y - 0.5) * 1.4, 0.6 + 1.8 * life * h.y, (h.w - 0.5) * 1.4);
+      size = 0.8 + 1.8 * life;
+      stretch = 1.15;
+      alpha = strength * smoothstep(0.0, 0.08, life) * pow(1.0 - life, 2.4) * 0.42;   // 炸开那一刻一团亮雾，随后顺风淡去`
   });
 
   /* ---------------- ③ 浪尖飞沫：只在相机周围，离岸才有 */

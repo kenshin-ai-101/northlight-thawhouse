@@ -36,6 +36,7 @@ export function createDrift(scene, { count, body, glsl = '', uniforms = {}, colo
   };
   const decl = Object.entries(all).map(([k, u]) => {
     const v = u.value;
+    if (Array.isArray(v)) return `uniform ${typeof v[0] === 'number' ? 'float' : v[0].isVector4 ? 'vec4' : v[0].isVector3 ? 'vec3' : 'vec2'} ${k}[${v.length}];`;
     const type = typeof v === 'number' ? 'float' : v.isVector2 ? 'vec2' : v.isVector3 || v.isColor ? 'vec3' : v.isVector4 ? 'vec4' : v.isTexture ? 'sampler2D' : 'float';
     return `uniform ${type} ${k};`;
   }).join('\n');
