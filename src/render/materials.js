@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 依赖 three 的 MeshStandardMaterial(onBeforeCompile 注入)，依赖 core/state.js 的 U，
  *          依赖 ./textures.js 的 PHOTO/BAKED，依赖 ./glsl.js 的 GLSL_NOISE
- * [OUTPUT]: 对外提供 surface(options) 材质工厂(kind: plain/photo/ice/rock/snow/berg)与 M 材质库（rock/boulder/plaster/paint/dark/steel/timber/planks/bark/roof/ice/icicle/berg/snow/feather/hull）
+ * [OUTPUT]: 对外提供 surface(options) 材质工厂(kind: plain/photo/ice/rock/snow/berg/clear)与 M 材质库（rock/boulder/plaster/paint/dark/steel/timber/planks/bark/roof/ice/icicle/berg/snow/feather/hull）
  * [POS]: render 的"统一光照语言"(普通与实例化网格通用)。全场所有实体共用这一套注入：朝上的面自动积雪、阴影里的雪发蓝、
  *        极光染亮朝天的面、光滑面映出天空；雪的照片颗粒走三平面，陡面(雪檐/雪堆侧壁)不被拉成竖条——画面之所以"浑然一体"，靠的就是没有任何物体游离在这套规则之外
  * [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
@@ -11,7 +11,7 @@ import { U } from '../core/state.js';
 import { PHOTO, BAKED } from './textures.js';
 import { GLSL_NOISE } from './glsl.js';
 
-const KIND = { plain: 0, photo: 1, ice: 2, rock: 3, snow: 4, berg: 5 };
+const KIND = { plain: 0, photo: 1, ice: 2, rock: 3, snow: 4, berg: 5, clear: 6 };
 
 /* ------------------------------------------------------------------ */
 /* 顶点注入：世界坐标 + 世界法线                                        */
@@ -119,6 +119,15 @@ const FRAG_COLOR = /* glsl */`
     sfIce = 0.55;
     vec4 sfRx = tri(uRockTex, vSfW * 0.11 + vec3(0.006), sfW3);
     sfBump += (vec3(sfRx.r - sfR.r, 0.0, sfRx.r - sfR.r) * 14.0 - vec3(sfR.g, 0.0, -sfR.g) * 0.6) * (1.0 - abs(sfUp) * 0.4);
+  #elif SURF_KIND == 6
+    // 清冰(冰凌)：顶点色就是反照率——乳白处是裹着气泡的浑冰，暗青处是清冰。
+    // 清冰几乎是镜面、略透明，表面一圈圈冻结的水纹把高光打碎成一串亮点
+    float sfClear = 1.0 - smoothstep(0.3, 0.7, luma(sfTint));
+    diffuseColor.rgb *= sfTint;
+    diffuseColor.a *= mix(1.0, 0.5, sfClear);                  // 清冰真透：背后的墙与窗光直接透过来，比任何近似都对
+    sfRough = mix(0.32, 0.04, sfClear);
+    float sfRip = vnoise(vec2(vSfW.y * 64.0, (vSfW.x + vSfW.z) * 7.0)) - 0.5;
+    sfBump += vec3(sfRip, 0.0, vnoise(vec2(vSfW.y * 41.0 + 3.0, (vSfW.x - vSfW.z) * 9.0)) - 0.5) * 0.45;
   #else
     diffuseColor.rgb *= sfTint * (1.0 + uGrain * ((sfA - 0.5) * 0.28 + (sfB - 0.5) * 0.17));
   #endif
@@ -177,6 +186,13 @@ const FRAG_EMISSIVE = /* glsl */`
     totalEmissiveRadiance += sfIce * vec3(0.0, 0.062, 0.086) * (0.2 + low * 1.1) * (1.0 - clamp(sfUp, 0.0, 1.0) * 0.7);
     totalEmissiveRadiance += sfIce * vec3(0.008, 0.085, 0.125) * pow(1.0 - sfNdV, 2.6) * 0.85;
   }
+  #if SURF_KIND == 6
+    // 透光：视线穿过清冰看见的是身后的夜空与极光，正对视线(冰薄、直透)最亮；掠射处冰厚，泛出冰体自身的青
+    float sfThrough = 1.0 - smoothstep(0.3, 0.7, luma(sfTint));
+    vec3 sfBehind = mix(uHorizon, uSkyMid, 0.35) + uAurGlow * 0.7;
+    totalEmissiveRadiance += sfBehind * vec3(0.8, 0.92, 1.0) * sfThrough * (0.25 + 0.75 * sfNdV) * 0.3;
+    totalEmissiveRadiance += vec3(0.02, 0.05, 0.065) * pow(1.0 - sfNdV, 1.6) * (0.4 + 0.6 * sfThrough);
+  #endif
   // 雪晶：近处才有，按格子随机挑出朝向恰好对着月光的那几颗
   if(sfSnow > 0.05 && sfDist < 30.0){
     vec2 cell = floor(vSfW.xz * 62.0 + vSfW.y * 37.0);
@@ -200,6 +216,7 @@ export function surface({
   });
   if (tex) m.normalScale.set(relief, relief);
   m.defines = { SURF_KIND: KIND[tex ? 'photo' : kind] };
+  if (kind === 'clear') m.transparent = true;            // 清冰的 alpha 在着色器里按浑/清逐点给
   m.userData.uvDensity = tex ? uvDensity : null;          // world/kit.js 据此为几何体投影 UV
   const own = {
     uSnowMul: { value: snow }, uGrain: { value: grain }, uPhotoGain: { value: photoGain },
@@ -243,7 +260,7 @@ export const M = {
   bark: surface({ photo: 'bark', photoGain: 1.2, uvDensity: 0.8, snow: 0.5 }),
   roof: surface({ photo: 'roof', photoGain: 1.0, uvDensity: 0.45, metal: 0.55, rough: 0.5, relief: 0.7 }),
   ice: surface({ kind: 'ice', iceScale: 1.2, iceBand: 0.18 }),
-  icicle: surface({ rough: 0.2, grain: 0.3, snow: 0, color: 0xdcecf4 }),    // 冰凌要透亮：不走冰山的深蓝层理，只留光滑映天
+  icicle: surface({ kind: 'clear', rough: 0.1, snow: 0 }),    // 冰凌：浑/清分布写在顶点色里，清冰透光近镜面
   berg: surface({ kind: 'berg', iceBand: 1.9, snow: 1.25 }),            // 冰山：冰岩质感，台阶与棱脊兜住积雪
   snow: surface({ kind: 'snow', snow: 0 }),
   feather: surface({ rough: 0.85, grain: 0.25, snow: 0, side: THREE.DoubleSide }),
