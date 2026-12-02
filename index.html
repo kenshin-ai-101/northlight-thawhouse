@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="en">
+<!--
+  [INPUT]: 依赖 cdn.jsdelivr.net 的 three@0.160（importmap），依赖 ./src/main.js
+  [OUTPUT]: 页面骨架——#scene 画布、#veil 加载幕、#ui（品牌标记/标题/底部胶囊栏 #bar + 三个弹出菜单：
+            相机 #viewMenu、天气 #skyMenu(六个模式 + 气温·降雪·风力·风向·极光)、操作 #helpMenu）、
+            #uiShow 收起界面后的唤回钮、#hint 操作提示、#caption 导览字幕、#stick 触屏摇杆
+  [POS]: 项目的 DOM 与视觉外壳；版式对齐参考站"安静的界面"：只有底部一条胶囊栏，闲置淡出、可整体收起(H)。
+         所有交互由 src/ui/panel.js 绑定，这里只有结构与样式
+  [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
+-->
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#071226">
+<title>Lumen Skerry — a lighthouse at the edge of the ice</title>
+<meta name="description" content="A lighthouse station on a snow-covered skerry, under the northern lights. An interactive 3D scene.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23071226'/%3E%3Cpath d='M14 9h4l1.2 16h-6.4z' fill='%23f3eee2'/%3E%3Cpath d='M13 7h6v2h-6z' fill='%23b0302a'/%3E%3Cpath d='M19 8l9-3v6z' fill='%23ffd28a' opacity='.8'/%3E%3C/svg%3E">
+<style>
+:root{
+  --ink:#eef5ff; --ink-dim:rgba(225,238,255,.66); --hair:rgba(196,222,255,.17);
+  --serif:"Charter","Iowan Old Style","Palatino Linotype",Palatino,Georgia,serif;
+  --sans:ui-sans-serif,system-ui,-apple-system,"Segoe UI Variable Text","Segoe UI",Roboto,sans-serif;
+  --lamp:#ffcf8a;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{width:100%;height:100%;overflow:hidden;background:#071226;color:var(--ink);-webkit-font-smoothing:antialiased}
+#scene{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none;cursor:grab;outline:none;user-select:none;-webkit-user-select:none}
+#scene.dragging{cursor:grabbing}
+#scene.pickable{cursor:pointer}
+body.still #scene{cursor:none}
+
+/* ---------- 安静的界面：一条小栏，闲置淡出，可整体收起 */
+#ui,#uiShow{font-family:var(--sans);font-size:12.5px;letter-spacing:.02em}
+#ui{transition:opacity .55s ease,visibility 0s}
+#ui.faded{opacity:0;visibility:hidden;transition:opacity .9s ease,visibility 0s .9s}
+#ui.away{display:none}
+#ui button,#uiShow{font:inherit;color:inherit;background:none;border:0;cursor:pointer;-webkit-tap-highlight-color:transparent}
+#ui button:focus-visible,#ui input:focus-visible,#uiShow:focus-visible{outline:2px solid var(--lamp);outline-offset:2px}
+.glass{background:rgba(9,20,40,.46);border:1px solid rgba(196,222,255,.15);-webkit-backdrop-filter:blur(14px) saturate(130%);backdrop-filter:blur(14px) saturate(130%);box-shadow:0 10px 30px rgba(1,6,18,.3)}
+
+.mark{position:fixed;left:18px;top:max(15px,env(safe-area-inset-top));display:flex;align-items:center;gap:8px;font-family:var(--serif);font-size:15px;letter-spacing:.14em;text-transform:uppercase;opacity:.72;text-shadow:0 1px 10px rgba(0,4,20,.7);pointer-events:none}
+.mark i{width:8px;height:8px;border-radius:50%;background:var(--lamp);box-shadow:0 0 10px 3px rgba(255,200,130,.5);animation:sweep 15s linear infinite}
+@keyframes sweep{0%,100%{opacity:1}50%{opacity:.35}}
+#title{position:fixed;left:18px;bottom:max(18px,env(safe-area-inset-bottom));pointer-events:none;text-shadow:0 2px 18px rgba(0,4,20,.6);transition:opacity 1s}
+#title .eyebrow{font-size:10px;letter-spacing:.24em;text-transform:uppercase;color:var(--ink-dim)}
+#title h1{font-family:var(--serif);font-weight:400;font-size:clamp(22px,2.4vw,32px);line-height:1.1;margin:4px 0 2px}
+#title p{font-family:var(--serif);font-style:italic;font-size:13px;color:var(--ink-dim)}
+
+#bar{position:fixed;left:50%;bottom:max(16px,env(safe-area-inset-bottom));transform:translateX(-50%);display:flex;align-items:center;gap:2px;padding:4px;border-radius:999px;z-index:4;white-space:nowrap}
+#bar button{display:flex;align-items:center;justify-content:center;gap:7px;height:34px;min-width:34px;border-radius:999px;transition:background-color .2s}
+#bar button.wide{padding:0 13px}
+#bar button:hover,#bar button[aria-expanded="true"]{background:rgba(220,238,255,.12)}
+#bar svg,.pop svg{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round;flex:none}
+#bar .sep{width:1px;height:17px;margin:0 3px;background:var(--hair)}
+#uiSound .on,#uiSound[aria-pressed="true"] .off{display:none}
+#uiSound[aria-pressed="true"] .on{display:inline}
+
+.pop{position:fixed;left:50%;bottom:calc(max(16px,env(safe-area-inset-bottom)) + 52px);transform:translateX(-50%);width:min(300px,calc(100vw - 24px));max-height:calc(100dvh - 100px);overflow-y:auto;padding:8px;border-radius:18px;z-index:5}
+.pop[hidden]{display:none}
+.choices{display:grid;grid-template-columns:1fr 1fr;gap:4px}
+.choices button{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:9px 11px;border-radius:11px;text-align:left}
+.choices button:hover{background:rgba(220,238,255,.1)}
+.choices button[aria-pressed="true"]{background:rgba(231,243,255,.92);color:#0c1a36}
+kbd{font:600 10px/1 ui-monospace,Consolas,monospace;padding:3px 5px;border-radius:5px;border:1px solid rgba(196,222,255,.25)}
+.choices kbd{opacity:.6}
+.choices button[aria-pressed="true"] kbd{border-color:rgba(12,26,54,.35)}
+.range{display:block;padding:10px 5px 0}
+.range span{display:flex;justify-content:space-between;align-items:baseline;color:rgba(225,238,255,.7)}
+.range output{color:var(--ink);font-variant-numeric:tabular-nums}
+.range output .arrow{display:inline-block;margin-right:6px;transition:transform .4s}
+.range input{-webkit-appearance:none;appearance:none;width:100%;height:22px;background:transparent;cursor:pointer;touch-action:pan-y}
+.range input::-webkit-slider-runnable-track{height:3px;border-radius:3px;background:linear-gradient(90deg,#a9e6ff,#e8f4ff) 0 0/var(--p,50%) 100% no-repeat,rgba(214,232,255,.17)}
+.range input::-webkit-slider-thumb{-webkit-appearance:none;width:13px;height:13px;margin-top:-5px;border-radius:50%;background:#f6faff;box-shadow:0 0 0 4px rgba(235,245,255,.12)}
+.range input::-moz-range-track{height:3px;border-radius:3px;background:rgba(214,232,255,.17)}
+.range input::-moz-range-progress{height:3px;border-radius:3px;background:#cfeaff}
+.range input::-moz-range-thumb{width:13px;height:13px;border-radius:50%;background:#f6faff;border:0}
+#windFrom::-webkit-slider-runnable-track{background:rgba(214,232,255,.17)}
+#windFrom::-moz-range-progress{background:transparent}
+.keys{display:grid;grid-template-columns:auto 1fr;gap:8px 12px;padding:6px;align-items:center}
+.keys dt{justify-self:start}.keys dd{color:rgba(225,238,255,.78)}
+
+#uiShow{position:fixed;right:14px;bottom:max(14px,env(safe-area-inset-bottom));width:36px;height:36px;border-radius:50%;display:grid;place-items:center;z-index:4;opacity:0;pointer-events:none;transition:opacity .6s ease}
+#uiShow.peek{opacity:.8;pointer-events:auto}
+#uiShow svg{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}
+#uiShow[hidden]{display:none}
+
+/* ---------- 提示与导览字幕：不随界面淡出 */
+#hint{position:fixed;left:50%;top:max(16px,env(safe-area-inset-top));transform:translate(-50%,-6px);padding:7px 14px;border-radius:999px;font-family:var(--serif);font-style:italic;font-size:13.5px;opacity:0;pointer-events:none;transition:opacity .6s,transform .6s;z-index:3;white-space:nowrap;max-width:calc(100vw - 24px);overflow:hidden;text-overflow:ellipsis}
+#hint.show{opacity:1;transform:translate(-50%,0)}
+#caption{position:fixed;left:50%;bottom:calc(max(16px,env(safe-area-inset-bottom)) + 70px);transform:translateX(-50%);max-width:min(640px,86vw);text-align:center;font-family:var(--serif);font-style:italic;font-size:clamp(16px,1.6vw,21px);line-height:1.35;text-shadow:0 2px 18px rgba(0,4,20,.85);opacity:0;transition:opacity 1.2s;pointer-events:none;z-index:3}
+#caption.show{opacity:1}
+
+/* ---------- 触屏摇杆：只在触屏的自由飞行/步行里出现 */
+#stick{position:fixed;left:22px;bottom:calc(max(16px,env(safe-area-inset-bottom)) + 64px);width:104px;height:104px;border-radius:50%;border:1px solid var(--hair);background:rgba(10,22,44,.32);-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px);display:none;touch-action:none;z-index:3}
+#stick i{position:absolute;left:50%;top:50%;width:40px;height:40px;margin:-20px;border-radius:50%;background:rgba(255,248,238,.85);transition:transform .08s}
+@media (pointer:coarse){body[data-mode=fly] #stick,body[data-mode=walk] #stick{display:block}}
+
+#veil{position:fixed;inset:0;display:grid;place-items:center;text-align:center;background:radial-gradient(120% 90% at 50% 70%,#163a55,#071226 62%,#040815);transition:opacity 1.6s,visibility 0s 1.6s;z-index:10;padding:24px}
+#veil.gone{opacity:0;visibility:hidden;pointer-events:none}
+#veil div{font-family:var(--serif);font-size:22px;letter-spacing:.14em}
+#veil p{font-family:var(--serif);font-style:italic;font-size:14px;color:var(--ink-dim);margin-top:10px;letter-spacing:0}
+
+@media (pointer:coarse){ .choices kbd{display:none} .choices button{padding:11px 12px} }
+@media (max-width:520px){ #bar button.wide{padding:0 10px} .mark{font-size:13px;left:14px} #bar .sep{margin:0 1px} #title{display:none} }
+@media (max-width:370px){ #bar button.wide span{display:none} }
+@media (max-height:480px){ .mark,#title{display:none} .choices button{padding:6px 10px} .range{padding-top:5px} }
+@media (prefers-reduced-motion:reduce){ #ui,#ui.faded,#uiShow{transition-duration:.01ms,0s;transition-delay:0s} }
+</style>
+<script type="importmap">
+{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}
+</script>
+</head>
+<body data-mode="intro">
+<canvas id="scene" tabindex="0" aria-label="Interactive 3D scene: a lighthouse on a snowy skerry under the northern lights. Drag to look, W A S D to fly, double-click to glide. T tour, G walk, B ride a gull, V follow the boat, R home, 1 to 6 weather, M sound, H hide or show the interface."></canvas>
+
+<div id="ui" class="faded">
+  <div class="mark" aria-hidden="true"><i></i>Lumen Skerry</div>
+  <div id="title">
+    <div class="eyebrow">Station 7 · 71° North</div>
+    <h1>The Keeper's Light</h1>
+    <p>One lamp, turning, all night long</p>
+  </div>
+
+  <section id="viewMenu" class="pop glass" aria-label="Camera" hidden>
+    <div class="choices" id="viewChoices"></div>
+  </section>
+
+  <section id="skyMenu" class="pop glass" aria-label="Weather" hidden>
+    <div class="choices" id="skyChoices"></div>
+    <label class="range"><span>Temperature<output id="tempOut"></output></span><input id="temp" type="range" aria-label="Temperature"></label>
+    <label class="range"><span>Snowfall<output id="snowOut"></output></span><input id="snow" type="range" aria-label="Snowfall"></label>
+    <label class="range"><span>Wind<output id="windOut"></output></span><input id="wind" type="range" aria-label="Wind strength"></label>
+    <label class="range"><span>Wind direction<output id="windFromOut"></output></span><input id="windFrom" type="range" aria-label="Wind direction"></label>
+    <label class="range"><span>Aurora<output id="auroraOut"></output></span><input id="aurora" type="range" aria-label="Aurora"></label>
+  </section>
+
+  <section id="helpMenu" class="pop glass" aria-label="Controls" hidden>
+    <dl class="keys">
+      <dt><kbd>Drag</kbd></dt><dd>Look around</dd>
+      <dt><kbd>W A S D</kbd></dt><dd>Move</dd>
+      <dt><kbd>E</kbd> <kbd>Q</kbd></dt><dd>Rise and sink</dd>
+      <dt><kbd>Shift</kbd></dt><dd>Go faster</dd>
+      <dt><kbd>Scroll</kbd></dt><dd>Forward and back</dd>
+      <dt><kbd>Double-click</kbd></dt><dd>Glide to that spot</dd>
+      <dt><kbd>Click a window</kbd></dt><dd>Look inside the keeper's house</dd>
+      <dt><kbd>Two fingers</kbd></dt><dd>Pinch to move on touch</dd>
+      <dt><kbd>H</kbd></dt><dd>Hide or show the interface</dd>
+      <dt><kbd>M</kbd></dt><dd>Sound on or off</dd>
+    </dl>
+  </section>
+
+  <nav id="bar" class="glass" aria-label="Scene controls">
+    <button type="button" class="wide" data-menu="viewMenu" aria-expanded="false" aria-controls="viewMenu"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 5h2.5L6 3h4l1.5 2H14v8H2z"/><circle cx="8" cy="8.8" r="2.3"/></svg><span id="viewName">Free flight</span></button>
+    <button type="button" class="wide" data-menu="skyMenu" aria-expanded="false" aria-controls="skyMenu"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 10a3 3 0 0 1 .3-6 4 4 0 0 1 7.5 1.2A2.5 2.5 0 0 1 12 10z"/><path d="M5 12.5v.5M8 13.3v.7M11 12.5v.5"/></svg><span id="skyName">Light snow</span></button>
+    <span class="sep" aria-hidden="true"></span>
+    <button type="button" id="uiSound" aria-pressed="false" aria-label="Sound"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 6h2.5L8 3v10L4.5 10H2z"/><path class="off" d="M11 6l3.5 4M14.5 6L11 10"/><path class="on" d="M10.5 5.5q1.8 2.5 0 5M12.5 3.8q3.2 4.2 0 8.4"/></svg></button>
+    <button type="button" data-menu="helpMenu" aria-expanded="false" aria-controls="helpMenu" aria-label="Controls"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M6.3 6.2a1.8 1.8 0 1 1 2.4 1.7c-.5.2-.7.6-.7 1.1v.3M8 11.4v.1"/></svg></button>
+    <button type="button" id="uiHide" aria-label="Hide the interface"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 8s2.2-4 6-4 6 4 6 4-2.2 4-6 4-6-4-6-4z"/><circle cx="8" cy="8" r="1.8"/><path d="M2.5 13.5l11-11"/></svg></button>
+  </nav>
+</div>
+
+<button type="button" id="uiShow" class="glass" aria-label="Show the interface" hidden><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 8s2.2-4 6-4 6 4 6 4-2.2 4-6 4-6-4-6-4z"/><circle cx="8" cy="8" r="1.8"/></svg></button>
+<div id="hint" class="glass" role="status" aria-live="polite"></div>
+<div id="caption" role="status" aria-live="polite"></div>
+<div id="stick" aria-hidden="true"><i></i></div>
+
+<div id="veil"><div>Lumen Skerry<p id="veilText">Trimming the wick…</p></div></div>
+
+<script>
+  // 普通脚本：CDN 模块失败时仍能给出解释
+  setTimeout(function(){ if(!window.__lumenReady){ var t=document.getElementById('veilText'); if(t) t.textContent='The scene could not start. It needs WebGL 2 and a connection to cdn.jsdelivr.net.'; } }, 15000);
+</script>
+<script type="module" src="./src/main.js"></script>
+</body>
+</html>
